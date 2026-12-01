@@ -1,4 +1,4 @@
-from __future__ import annotations
+ilfrom __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Sequence, Optional, Dict, Tuple
@@ -291,3 +291,95 @@ class SMCSignalEngine:
 
     def update_trend_zone(self, high_tf_bars: Bars, mid_tf_bars: Bars):
         c = self.cfg
+    def update_trend_zone(self, high_tf_bars: Bars, mid_tf_bars: Bars):
+        c = self.cfg
+        # 1. Biais H4 / W1
+        bias = structure_bias(high_tf_bars, c.swing_lookback)
+        if bias == 0:
+            return
+
+        # 2. Si on a déjà un setup en cours, on ne recrée pas
+        if self.setup.state != 0:
+            return
+
+        # 3. On cherche BOS sur M15 / H4
+        sh, sl = find_swings(mid_tf_bars, c.swing_lookback)
+        direction, break_idx = detect_last_bos(mid_tf_bars.close, sh, sl)
+        if direction == 0 or direction != bias:
+            return
+
+        # 4. On cherche la zone FVG / OB pour entrer
+        th = c.thresholds
+        zone = find_zone(mid_tf_bars, direction, th["min_zone_mid"], c.swing_lookback)
+        if not zone.valid:
+            return
+
+        # 5. On crée le setup
+        self.setup.reset()
+        self.setup.state = 1
+        self.setup.direction = direction
+        self.setup.mid_zone = zone
+        self.setup.mid_bars_elapsed = 0
+        print(f"✅ Setup créé: {'BUY' if direction==1 else 'SELL'} Zone {zone.kind} {zone.low:.2f} - {zone.high:.2f}")
+
+    def check_entry(self, low_tf_bars: Bars):
+        """À appeler à chaque nouvelle bougie M5. Retourne un dict ou None"""
+        s = self.setup
+        c = self.cfg
+        if s.state != 1:
+            return None
+
+        s.mid_bars_elapsed += 1
+        if s.mid_bars_elapsed > c.setup_timeout_mid_bars:
+            print("⏰ Setup expiré, on reset")
+            s.reset()
+            return None
+
+        last_close = low_tf_bars.close[-1]
+        last_low = low_tf_bars.low[-1]
+        last_high = low_tf_bars.high[-1]
+
+        # Le prix touche la zone ?
+        touched = False
+        if s.direction == 1:
+            touched = last_low <= s.mid_zone.high and last_close >= s.mid_zone.low
+        else:
+            touched = last_high >= s.mid_zone.low and last_close <= s.mid_zone.high
+
+        if not touched:
+            return None
+
+        # 6. On a touché la zone = SIGNAL
+        entry = last_close
+        th = c.thresholds
+        if s.direction == 1:
+            sl = s.mid_zone.low - th["sl_buffer"]
+            tp = entry + (entry - sl) * c.risk_reward_ratio
+            if c.use_liquidity_tp:
+                liq = liquidity_target(low_tf_bars, 1, entry, c.swing_lookback)
+                if liq:
+                    tp = liq
+        else:
+            sl = s.mid_zone.high + th["sl_buffer"]
+            tp = entry - (sl - entry) * c.risk_reward_ratio
+            if c.use_liquidity_tp:
+                liq = liquidity_target(low_tf_bars, -1, entry, c.swing_lookback)
+                if liq:
+                    tp = liq
+
+        signal = {
+            "signal": "BUY" if s.direction == 1 else "SELL",
+            "entry": float(entry),
+            "sl": float(sl),
+            "tp": float(tp),
+            "zone": s.mid_zone.kind,
+        }
+        print(f"🚨 SIGNAL {signal}")
+        s.reset()
+        self.trades_today += 1
+        return signal
+
+    # Fonction de compatibilité pour ton ancien main.py
+    def get_signal(self, high_bars: Bars, mid_bars: Bars, low_bars: Bars):
+        self.update_trend_zone(high_bars, mid_bars)
+        return self.check_entry(low_bars)
