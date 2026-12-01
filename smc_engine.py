@@ -1,11 +1,12 @@
-ilfrom __future__ import annotations
+from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Sequence, Optional, Dict, Tuple
 
+# === NOMS EXNESS REELS - Compte Standard ===
 SYMBOL_SPECS: Dict[str, dict] = {
-    "frxXAUUSD": {
-        "name": "XAUUSD",
+    "XAUUSDm": {
+        "name": "XAUUSDm",
         "allowed_modes": ("DAY",),
         "default_mode": "DAY",
         "DAY":   {"min_zone_mid": 3.0,    "min_zone_low": 1.0,    "sl_buffer": 0.50},
@@ -13,8 +14,8 @@ SYMBOL_SPECS: Dict[str, dict] = {
         "decimals": 2,
         "multiplier": 100,
     },
-    "frxGBPUSD": {
-        "name": "GBPUSD",
+    "GBPUSDm": {
+        "name": "GBPUSDm",
         "allowed_modes": ("SWING", "DAY"),
         "default_mode": "SWING",
         "SWING": {"min_zone_mid": 0.0025, "min_zone_low": 0.0008, "sl_buffer": 0.0005},
@@ -23,8 +24,8 @@ SYMBOL_SPECS: Dict[str, dict] = {
         "decimals": 5,
         "multiplier": 100,
     },
-    "cryBTCUSD": {
-        "name": "BTCUSD",
+    "BTCUSDm": {
+        "name": "BTCUSDm",
         "allowed_modes": ("SWING", "DAY"),
         "default_mode": "SWING",
         "SWING": {"min_zone_mid": 350.0,  "min_zone_low": 100.0,  "sl_buffer": 60.0},
@@ -37,10 +38,9 @@ SYMBOL_SPECS: Dict[str, dict] = {
 
 ALLOWED_SYMBOLS = tuple(SYMBOL_SPECS.keys())
 
-
 @dataclass(frozen=True)
 class Config:
-    symbol: str = "frxXAUUSD"
+    symbol: str = "XAUUSDm"
     trading_mode: Optional[str] = None
     swing_lookback: int = 2
     tf_high_bars: int = 60
@@ -62,7 +62,7 @@ class Config:
 
     def __post_init__(self):
         if self.symbol not in SYMBOL_SPECS:
-            raise ValueError(f"Symbole non autorisé : {self.symbol}")
+            raise ValueError(f"Symbole non autorisé : {self.symbol}. Autorisés : {ALLOWED_SYMBOLS}")
         spec = SYMBOL_SPECS[self.symbol]
         mode = (self.trading_mode or spec["default_mode"]).upper()
         if mode not in spec["allowed_modes"]:
@@ -80,7 +80,6 @@ class Config:
     def thresholds(self) -> dict:
         return self.spec[self.trading_mode]
 
-
 @dataclass
 class Bars:
     open: Sequence[float]
@@ -96,7 +95,6 @@ class Bars:
         if self.time and len(self.time) != n:
             raise ValueError("Le tableau time doit avoir la même longueur que OHLC")
 
-
 @dataclass
 class Zone:
     valid: bool = False
@@ -104,7 +102,6 @@ class Zone:
     high: float = 0.0
     kind: str = ""
     index: int = -1
-
 
 @dataclass
 class Setup:
@@ -129,7 +126,6 @@ class Setup:
         self.sweep_time = None
         self.low_zone = Zone()
 
-
 def is_in_trading_session(symbol: str, cfg: Config, utc_now: Optional[datetime] = None) -> bool:
     if not SYMBOL_SPECS[symbol]["use_sessions"]:
         return True
@@ -141,7 +137,6 @@ def is_in_trading_session(symbol: str, cfg: Config, utc_now: Optional[datetime] 
         cfg.session2_start_utc <= h < cfg.session2_end_utc
     )
 
-
 def find_swings(b: Bars, lookback: int):
     highs, lows = [], []
     for i in range(lookback, len(b.close) - lookback):
@@ -150,7 +145,6 @@ def find_swings(b: Bars, lookback: int):
         if all(b.low[i] <= b.low[i - j] and b.low[i] <= b.low[i + j] for j in range(1, lookback + 1)):
             lows.append((i, float(b.low[i])))
     return highs, lows
-
 
 def detect_last_bos(closes, swing_highs, swing_lows):
     last = len(closes) - 1
@@ -167,7 +161,6 @@ def detect_last_bos(closes, swing_highs, swing_lows):
             direction, break_idx = -1, i
     return direction, break_idx
 
-
 def structure_bias(b: Bars, lookback: int) -> int:
     sh, sl = find_swings(b, lookback)
     if len(sh) < 2 or len(sl) < 2:
@@ -181,7 +174,6 @@ def structure_bias(b: Bars, lookback: int) -> int:
     if lh and ll:
         return -1
     return 0
-
 
 def find_fvg(b: Bars, direction: int, min_size: float, search_from: int = 0) -> Zone:
     n = len(b.close)
@@ -197,7 +189,6 @@ def find_fvg(b: Bars, direction: int, min_size: float, search_from: int = 0) -> 
             if hi - lo >= min_size and not mitigated:
                 return Zone(True, lo, hi, "FVG", i)
     return Zone(kind="FVG")
-
 
 def find_ob(b: Bars, direction: int, lookback: int, search_from: int = 0) -> Zone:
     sub = Bars(b.open[search_from:], b.high[search_from:], b.low[search_from:], b.close[search_from:])
@@ -221,19 +212,16 @@ def find_ob(b: Bars, direction: int, lookback: int, search_from: int = 0) -> Zon
             return Zone(kind="OB")
     return Zone(True, lo, hi, "OB", search_from + break_idx)
 
-
 def find_zone(b: Bars, direction: int, min_fvg: float, lookback: int, search_from: int = 0) -> Zone:
     z = find_fvg(b, direction, min_fvg, search_from)
     return z if z.valid else find_ob(b, direction, lookback, search_from)
 
-
-def detect_choch(b: Bars, lookback: int, search_from: int) -> int:
+def detect_choch(b: Bars, lookback: int, search_from: int) -> Tuple[int, int]:
     sub = Bars(b.open[search_from:], b.high[search_from:], b.low[search_from:], b.close[search_from:])
     if len(sub.close) < lookback * 2 + 3:
-        return 0
+        return 0, -1
     sh, sl = find_swings(sub, lookback)
     return detect_last_bos(sub.close, sh, sl)
-
 
 def check_liquidity_sweep(b: Bars, direction: int, lookback_bars: int, swing_lookback: int):
     sh, sl = find_swings(b, swing_lookback)
@@ -250,14 +238,12 @@ def check_liquidity_sweep(b: Bars, direction: int, lookback_bars: int, swing_loo
             return {"level": float(b.low[k] if direction == 1 else b.high[k]), "index": k}
     return None
 
-
 def liquidity_target(b: Bars, direction: int, entry: float, lookback: int) -> Optional[float]:
     sh, sl = find_swings(b, lookback)
     candidates = [p for _, p in (sh if direction == 1 else sl) if (p > entry if direction == 1 else p < entry)]
     if not candidates:
         return None
     return min(candidates) if direction == 1 else max(candidates)
-
 
 class SMCSignalEngine:
     def __init__(self, config: Config = Config()):
@@ -291,30 +277,19 @@ class SMCSignalEngine:
 
     def update_trend_zone(self, high_tf_bars: Bars, mid_tf_bars: Bars):
         c = self.cfg
-    def update_trend_zone(self, high_tf_bars: Bars, mid_tf_bars: Bars):
-        c = self.cfg
-        # 1. Biais H4 / W1
         bias = structure_bias(high_tf_bars, c.swing_lookback)
         if bias == 0:
             return
-
-        # 2. Si on a déjà un setup en cours, on ne recrée pas
         if self.setup.state != 0:
             return
-
-        # 3. On cherche BOS sur M15 / H4
         sh, sl = find_swings(mid_tf_bars, c.swing_lookback)
         direction, break_idx = detect_last_bos(mid_tf_bars.close, sh, sl)
         if direction == 0 or direction != bias:
             return
-
-        # 4. On cherche la zone FVG / OB pour entrer
         th = c.thresholds
         zone = find_zone(mid_tf_bars, direction, th["min_zone_mid"], c.swing_lookback)
         if not zone.valid:
             return
-
-        # 5. On crée le setup
         self.setup.reset()
         self.setup.state = 1
         self.setup.direction = direction
@@ -323,33 +298,25 @@ class SMCSignalEngine:
         print(f"✅ Setup créé: {'BUY' if direction==1 else 'SELL'} Zone {zone.kind} {zone.low:.2f} - {zone.high:.2f}")
 
     def check_entry(self, low_tf_bars: Bars):
-        """À appeler à chaque nouvelle bougie M5. Retourne un dict ou None"""
         s = self.setup
         c = self.cfg
         if s.state != 1:
             return None
-
         s.mid_bars_elapsed += 1
         if s.mid_bars_elapsed > c.setup_timeout_mid_bars:
             print("⏰ Setup expiré, on reset")
             s.reset()
             return None
-
         last_close = low_tf_bars.close[-1]
         last_low = low_tf_bars.low[-1]
         last_high = low_tf_bars.high[-1]
-
-        # Le prix touche la zone ?
         touched = False
         if s.direction == 1:
             touched = last_low <= s.mid_zone.high and last_close >= s.mid_zone.low
         else:
             touched = last_high >= s.mid_zone.low and last_close <= s.mid_zone.high
-
         if not touched:
             return None
-
-        # 6. On a touché la zone = SIGNAL
         entry = last_close
         th = c.thresholds
         if s.direction == 1:
@@ -366,7 +333,6 @@ class SMCSignalEngine:
                 liq = liquidity_target(low_tf_bars, -1, entry, c.swing_lookback)
                 if liq:
                     tp = liq
-
         signal = {
             "signal": "BUY" if s.direction == 1 else "SELL",
             "entry": float(entry),
@@ -379,7 +345,6 @@ class SMCSignalEngine:
         self.trades_today += 1
         return signal
 
-    # Fonction de compatibilité pour ton ancien main.py
     def get_signal(self, high_bars: Bars, mid_bars: Bars, low_bars: Bars):
         self.update_trend_zone(high_bars, mid_bars)
         return self.check_entry(low_bars)
