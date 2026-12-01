@@ -1,3 +1,2 @@
-websockets
-curl_cffi
-gunicorn
+metaapi_cloud_sdk
+python-dotenv
